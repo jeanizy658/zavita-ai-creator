@@ -1,4 +1,7 @@
 # Phase 12
+- [ ] Add controlled per-request Gemini Omni / Veo 3.1 Fast selection, preserving Gemini as default; validate supported settings without paid generation.
+- [ ] Run controlled A/B comparison with exact supplied prompts, one clip per model per test and the same source photograph. Blockers: 2.50 credits cannot cover even one 3.20-credit Veo test, Omni cost remains uncertain, and no authenticated test session or source photograph is available.
+- [ ] Report actual videos, measured metadata, charged credits and visual comparison only after real testing; no winner before comparison.
 - [x] Integrate authenticated text/image video jobs, serialized provider work, managed scheduled processing and private job-keyed storage.
 - [x] Add AI Video Studio, supported settings, library/project image selection, history and Editor actions.
 - [x] Verify one real direct text-to-video provider job and MP4 download (3.029 seconds, 1280×720, 24 fps); verify mobile/desktop controls, navigation, unauthorized worker denial and 25 tests.

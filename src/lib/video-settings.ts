@@ -1,6 +1,12 @@
 import { z } from "zod";
 
 export const VIDEO_MODEL = "google/gemini-omni-1.1-flash";
+export const VEO_FAST_MODEL = "google/veo-3.1-fast";
+export const VIDEO_MODELS = [VIDEO_MODEL, VEO_FAST_MODEL] as const;
+export const VIDEO_MODEL_LABELS: Record<(typeof VIDEO_MODELS)[number], string> = {
+  [VIDEO_MODEL]: "Gemini Omni 1.1 Flash (Current)",
+  [VEO_FAST_MODEL]: "Veo 3.1 Fast",
+};
 export const VIDEO_DURATIONS = [3, 4, 5, 6, 7, 8, 9, 10] as const;
 export const VIDEO_RATIOS = ["16:9", "9:16"] as const;
 export const VIDEO_RESOLUTIONS = ["360p", "720p", "1080p", "4k"] as const;
@@ -24,6 +30,7 @@ const MOTION_TEXT: Record<(typeof MOTION_LEVELS)[number], string> = {
 const HUMAN_TEXT = "Every subject keeps moving for the whole clip; nothing is a still image. Any people move naturally: realistic walking and body mechanics, natural arm and hand movement, natural blinking, head turns, expressions and smiles, hair and clothing reacting to motion, realistic interaction with objects. Consistent identity, faces and bodies across frames. No frozen faces, no robotic motion, no distorted hands, no extra fingers or limbs, no body deformation, no flickering. Consider micro-detail, expression and timing.";
 
 export const videoInput = z.object({
+  model: z.enum(VIDEO_MODELS).default(VIDEO_MODEL),
   prompt: z.string().trim().min(3, "Describe the video you want to create.").max(4000),
   mode: z.enum(["text", "image"]),
   sourceAssetId: z.string().uuid().nullable().default(null),
@@ -36,23 +43,45 @@ export const videoInput = z.object({
   motion: z.enum(MOTION_LEVELS).default("Medium"),
 }).superRefine((value, ctx) => {
   if (value.mode === "image" && !value.sourceAssetId) ctx.addIssue({ code: "custom", path: ["sourceAssetId"], message: "Select an image first." });
+  if (value.model === VEO_FAST_MODEL) {
+    if (value.resolution === "360p") ctx.addIssue({ code: "custom", path: ["resolution"], message: "Veo 3.1 Fast supports 720p, 1080p and 4k, not 360p." });
+    if (!videoDurations(value.model, value.resolution).includes(value.duration)) ctx.addIssue({ code: "custom", path: ["duration"], message: value.resolution === "720p" ? "Select 4, 6 or 8 seconds for Veo 3.1 Fast." : "Select 8 seconds for Veo 3.1 Fast at 1080p or 4k." });
+  }
 });
 export type VideoInput = z.infer<typeof videoInput>;
 
+export function videoDurations(model: VideoInput["model"], resolution: VideoInput["resolution"]): readonly number[] {
+  return model === VEO_FAST_MODEL ? resolution === "720p" ? [4, 6, 8] : [8] : VIDEO_DURATIONS;
+}
+export function videoImageTypes(model: VideoInput["model"]): readonly string[] {
+  return model === VEO_FAST_MODEL ? ["image/png", "image/jpeg"] : ["image/png", "image/jpeg", "image/webp"];
+}
+
 export function videoPrompt(input: VideoInput, withImage: boolean) {
   return [
-    withImage ? `Animate <FIRST_FRAME> into a moving video. Preserve the person's or subject's identity, appearance, clothing and the composition of the source image. ${input.prompt}` : input.prompt,
+    withImage ? `Animate ${input.model === VIDEO_MODEL ? "<FIRST_FRAME>" : "the source image"} into a moving video. Preserve the person's or subject's identity, appearance, clothing and the composition of the source image. ${input.prompt}` : input.prompt,
     STYLE_TEXT[input.style], MOTION_TEXT[input.motion], HUMAN_TEXT,
     input.camera === "Natural" ? "" : `Camera movement: ${input.camera}.`,
     input.atmosphere ? `Lighting and atmosphere: ${input.atmosphere}.` : "",
     "In a single continuous shot.",
   ].filter(Boolean).join("\n");
 }
-export function videoRequest(input: VideoInput, image?: { data: string; mime_type: string }) {
+export function geminiVideoRequest(input: VideoInput, image?: { data: string; mime_type: string }) {
   const text = videoPrompt(input, Boolean(image));
   return { model: VIDEO_MODEL, input: image ? [{ type: "image", ...image }, { type: "text", text }] : text,
     response_format: { type: "video", resolution: input.resolution, duration: `${input.duration}s`, aspect_ratio: input.ratio },
     generation_config: { video_config: { task: image ? "image_to_video" : "text_to_video" } } };
+}
+export function videoRequest(input: VideoInput, image?: { data: string; mime_type: string }) {
+  const settings = videoInput.parse(input);
+  if (settings.mode === "image" && !image) throw new Error("Source image bytes are required.");
+  if (image && !videoImageTypes(settings.model).includes(image.mime_type)) throw new Error("This model does not support the source image format.");
+  if (settings.model === VIDEO_MODEL) return geminiVideoRequest(settings, image);
+  return {
+    model: settings.model,
+    instances: [{ prompt: videoPrompt(settings, Boolean(image)), ...(image ? { image: { bytesBase64Encoded: image.data, mimeType: image.mime_type } } : {}) }],
+    parameters: { durationSeconds: settings.duration, resolution: settings.resolution, sampleCount: 1, generateAudio: true, ...(!image ? { aspectRatio: settings.ratio } : {}) },
+  };
 }
 export function videoHttpRetryable(status: number) { return status === 429 || status >= 500; }
 

@@ -22,6 +22,7 @@
 - Keep provider generation separate from storage retries, because a failed save must never trigger another billed generation.
 
 ## Video generation
+- Persist the explicitly selected model in each job request and route through model-specific request builders with capability validation; default legacy requests to the existing model, because queue retries and history must not silently switch providers.
 - Keep video requests in server-write-only video_jobs and serialize provider creation through the durable gateway lock, because clients must not forge provider completion or create concurrent billed work.
 - Save completed MP4s with job-keyed assets and deterministic private paths; retry storage separately from generation, because provider downloads expire and resubmission can bill twice.
 - Read actual video duration and dimensions before timeline insertion; never substitute requested duration for measured media metadata.
