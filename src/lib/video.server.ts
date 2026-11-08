@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
-import { videoInput, videoRequest, videoHttpRetryable, inspectMp4, type VideoInput } from "./video-settings";
+import { videoInput, videoRequest, videoHttpRetryable, videoImageTypes, inspectMp4, type VideoInput } from "./video-settings";
 class ProviderOutputError extends Error {}
 type Client = SupabaseClient<Database>;
 type Job = Database["public"]["Tables"]["video_jobs"]["Row"];
@@ -48,7 +48,7 @@ export async function enqueueVideo(client: Client, userId: string, id: string, s
   if (process.env["AI_VIDEO_ENABLED"] === "false") throw new Error("Video generation is disabled.");
   if (!process.env["LOVABLE_API_KEY"]) throw new Error("Video generation requires configuration.");
   if (settings.projectId) { const q = await client.from("projects").select("id").eq("id", settings.projectId).single(); check(q.error); }
-  if (settings.sourceAssetId) { const q = await client.from("assets").select("mime_type,size").eq("id", settings.sourceAssetId).single(); check(q.error); if (!q.data || !["image/png","image/jpeg","image/webp"].includes(q.data.mime_type ?? "") || (q.data.size ?? 0) > 10*1024*1024) throw new Error("Select a PNG, JPEG or WebP image under 10 MB."); }
+  if (settings.mode === "image" && settings.sourceAssetId) { const q = await client.from("assets").select("mime_type,size").eq("id", settings.sourceAssetId).single(); check(q.error); if (!q.data || !videoImageTypes(settings.model).includes(q.data.mime_type ?? "") || (q.data.size ?? 0) > 10*1024*1024) throw new Error("Select a supported image under 10 MB: " + videoImageTypes(settings.model).join(", ")); }
   const admin = await adminClient();
   const existing = await client.from("video_jobs").select("*").eq("id",id).maybeSingle(); check(existing.error);
   if (existing.data) return existing.data;
