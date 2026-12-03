@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { VideoRequest } from "@lovable.dev/ai-gateway";
 
 export const VIDEO_MODEL = "google/gemini-omni-1.1-flash";
 export const VEO_FAST_MODEL = "google/veo-3.1-fast";
@@ -70,18 +71,22 @@ export function geminiVideoRequest(input: VideoInput, image?: { data: string; mi
   const text = videoPrompt(input, Boolean(image));
   return { model: VIDEO_MODEL, input: image ? [{ type: "image", ...image }, { type: "text", text }] : text,
     response_format: { type: "video", resolution: input.resolution, duration: `${input.duration}s`, aspect_ratio: input.ratio },
-    generation_config: { video_config: { task: image ? "image_to_video" : "text_to_video" } } };
+    generation_config: { video_config: { task: image ? "image_to_video" : "text_to_video" } } } satisfies Extract<VideoRequest, { model: typeof VIDEO_MODEL }>;
 }
 export function videoRequest(input: VideoInput, image?: { data: string; mime_type: string }) {
   const settings = videoInput.parse(input);
   if (settings.mode === "image" && !image) throw new Error("Source image bytes are required.");
   if (image && !videoImageTypes(settings.model).includes(image.mime_type)) throw new Error("This model does not support the source image format.");
   if (settings.model === VIDEO_MODEL) return geminiVideoRequest(settings, image);
-  return {
-    model: settings.model,
-    instances: [{ prompt: videoPrompt(settings, Boolean(image)), ...(image ? { image: { bytesBase64Encoded: image.data, mimeType: image.mime_type } } : {}) }],
-    parameters: { durationSeconds: settings.duration, resolution: settings.resolution, sampleCount: 1, generateAudio: true, ...(!image ? { aspectRatio: settings.ratio } : {}) },
-  };
+  const instances: [{ prompt: string; image?: { bytesBase64Encoded: string; mimeType: string } }] = [{ prompt: videoPrompt(settings, Boolean(image)), ...(image ? { image: { bytesBase64Encoded: image.data, mimeType: image.mime_type } } : {}) }];
+  const shared = { sampleCount: 1 as const, generateAudio: true, ...(!image ? { aspectRatio: settings.ratio } : {}) };
+  if (settings.resolution === "720p" && (settings.duration === 4 || settings.duration === 6 || settings.duration === 8)) return {
+    model: VEO_FAST_MODEL, instances, parameters: { ...shared, durationSeconds: settings.duration, resolution: "720p" },
+  } satisfies Extract<VideoRequest, { model: typeof VEO_FAST_MODEL }>;
+  if ((settings.resolution === "1080p" || settings.resolution === "4k") && settings.duration === 8) return {
+    model: VEO_FAST_MODEL, instances, parameters: { ...shared, durationSeconds: 8, resolution: settings.resolution },
+  } satisfies Extract<VideoRequest, { model: typeof VEO_FAST_MODEL }>;
+  throw new Error("Unsupported Veo duration or resolution.");
 }
 export function videoHttpRetryable(status: number) { return status === 429 || status >= 500; }
 

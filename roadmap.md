@@ -1,6 +1,6 @@
 # Phase 12
-- [ ] Add controlled per-request Gemini Omni / Veo 3.1 Fast selection, preserving Gemini as default; validate supported settings without paid generation.
-- [ ] Run controlled A/B comparison with exact supplied prompts, one clip per model per test and the same source photograph. Blockers: 2.50 credits cannot cover even one 3.20-credit Veo test, Omni cost remains uncertain, and no authenticated test session or source photograph is available.
+- [x] Add controlled per-request Gemini Omni / Veo 3.1 Fast selection, preserving Gemini as default; validate supported settings without paid generation. 28 tests passed; browser model selection and layouts verified at 360/390/430 and desktop, with no page errors. Video calls use the typed SDK; authenticated generation remains unverified.
+- [ ] Run controlled A/B comparison with exact supplied prompts, one clip per model per test and the same source photograph. Blockers: refreshed balance is 5 credits, while two Veo tests alone require about 6.40 credits; Omni cost remains uncertain, account authentication fails because Cloud is inaccessible, and the source photograph has been requested.
 - [ ] Report actual videos, measured metadata, charged credits and visual comparison only after real testing; no winner before comparison.
 - [x] Integrate authenticated text/image video jobs, serialized provider work, managed scheduled processing and private job-keyed storage.
 - [x] Add AI Video Studio, supported settings, library/project image selection, history and Editor actions.

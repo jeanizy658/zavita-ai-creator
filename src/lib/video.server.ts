@@ -1,25 +1,14 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
-import { videoInput, videoRequest, videoHttpRetryable, videoImageTypes, inspectMp4, type VideoInput } from "./video-settings";
+import { generateVideo, getVideo, downloadVideo, GatewayError } from "@lovable.dev/ai-gateway";
+import { z } from "zod";
+import { videoInput, videoRequest, videoImageTypes, inspectMp4, type VideoInput } from "./video-settings";
 class ProviderOutputError extends Error {}
 type Client = SupabaseClient<Database>;
 type Job = Database["public"]["Tables"]["video_jobs"]["Row"];
-type ProviderJob = { id: string; status: string; progress?: number; error?: { code?: string; message?: string } };
-const base = "https://ai.gateway.lovable.dev/v1/videos";
+const providerJob = z.object({ id: z.string().min(1), status: z.enum(["queued", "in_progress", "completed", "failed"]), progress: z.number().optional(), error: z.object({ code: z.string().optional(), message: z.string().optional() }).optional(), lovable_billed_milli_credits: z.number().optional() });
+type ProviderJob = z.infer<typeof providerJob>;
 function check(error: { message: string } | null) { if (error) throw new Error(error.message); }
-class GatewayError extends Error {
-  constructor(public status: number, message: string, public type: string, public delay: number) { super(message); }
-}
-async function gateway(path: string, body?: unknown): Promise<Response> {
-  const key = process.env["LOVABLE_API_KEY"];
-  if (!key) throw new GatewayError(401, "Video generation is not configured.", "configuration", 0);
-  const res = await fetch(base + path, { method: body ? "POST" : "GET", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "X-Lovable-AIG-SDK": "fetch" }, ...(body ? { body: JSON.stringify(body) } : {}) });
-  if (!res.ok) {
-    const e = await res.json().catch(() => ({})) as { message?: string; type?: string };
-    throw new GatewayError(res.status, e.message ?? `Video service returned ${res.status}.`, e.type ?? "", Math.max(10, Number(res.headers.get("Retry-After")) || 30));
-  }
-  return res;
-}
 async function adminClient() { return (await import("@/integrations/supabase/client.server")).supabaseAdmin; }
 async function patch(admin: Client, id: string, values: Database["public"]["Tables"]["video_jobs"]["Update"]) {
   check((await admin.from("video_jobs").update({ ...values, updated_at: new Date().toISOString() }).eq("id", id)).error);
@@ -28,14 +17,14 @@ async function release(admin: Client, id: string) { check((await admin.from("vid
 async function gatewayFailure(admin: Client, job: Job, error: unknown, creating: boolean) {
   const e = error instanceof Error ? error : new Error("Video service could not be reached.");
   if (e instanceof GatewayError) {
-    if ([402,403,404].includes(e.status)) check((await admin.from("video_gateway_state").update({ blocked_status: e.status, blocked_message: e.message, blocked_type: e.type }).eq("id", true)).error);
-    if (videoHttpRetryable(e.status)) {
+    if (e.httpStatus && [401,402,403,404].includes(e.httpStatus)) check((await admin.from("video_gateway_state").update({ blocked_status: e.httpStatus, blocked_message: e.message, blocked_type: e.remote?.type ?? e.code }).eq("id", true)).error);
+    // The SDK owns safe transport retries. Never replay a create after exhaustion.
+    if (!creating && (e.code === "rate_limited" || e.retryable)) {
       const attempts = job.attempts + 1;
       if (attempts >= 3) {
         await patch(admin,job.id,{state:"FAILED",attempts,error:e.message}); await release(admin,job.id); return;
       }
-      await patch(admin, job.id, { attempts, state: creating ? "QUEUED" : job.state, error: e.message, retry_after: new Date(Date.now() + Math.max(e.delay,30 * 2 ** attempts) * 1000).toISOString() });
-      if (creating) await release(admin, job.id);
+      await patch(admin, job.id, { attempts, state: job.state, error: e.message, retry_after: new Date(Date.now() + Math.max(e.retryAfter ?? 30,30 * 2 ** attempts) * 1000).toISOString() });
       return;
     }
     await patch(admin, job.id, { state: "FAILED", error: e.message }); await release(admin, job.id); return;
@@ -46,7 +35,6 @@ async function gatewayFailure(admin: Client, job: Job, error: unknown, creating:
 }
 export async function enqueueVideo(client: Client, userId: string, id: string, settings: VideoInput) {
   if (process.env["AI_VIDEO_ENABLED"] === "false") throw new Error("Video generation is disabled.");
-  if (!process.env["LOVABLE_API_KEY"]) throw new Error("Video generation requires configuration.");
   if (settings.projectId) { const q = await client.from("projects").select("id").eq("id", settings.projectId).single(); check(q.error); }
   if (settings.mode === "image" && settings.sourceAssetId) { const q = await client.from("assets").select("mime_type,size").eq("id", settings.sourceAssetId).single(); check(q.error); if (!q.data || !videoImageTypes(settings.model).includes(q.data.mime_type ?? "") || (q.data.size ?? 0) > 10*1024*1024) throw new Error("Select a supported image under 10 MB: " + videoImageTypes(settings.model).join(", ")); }
   const admin = await adminClient();
@@ -68,7 +56,8 @@ async function processJob(client: Client, admin: Client, job: Job) {
         const file = await client.storage.from("media").download(q.data.storage_path); check(file.error); if (!file.data || file.data.size > 10*1024*1024) throw new Error("Source image exceeds 10 MB.");
         const { Buffer } = await import("node:buffer"); image = { data:Buffer.from(await file.data.arrayBuffer()).toString("base64"), mime_type:q.data.mime_type ?? "image/png" };
       }
-      const p = await (await gateway("", videoRequest(settings,image))).json() as ProviderJob;
+      const request = videoRequest(settings,image);
+      const p = request.model === "google/gemini-omni-1.1-flash" ? await generateVideo(request) : await generateVideo(request);
       if (!p.id) throw new Error("Provider did not return a video job ID.");
       await patch(admin,job.id,{ provider_id:p.id, provider_status:p.status, state:"GENERATING", error:null, retry_after:null });
     } catch(e) { await gatewayFailure(admin,job,e,true); }
@@ -76,7 +65,7 @@ async function processJob(client: Client, admin: Client, job: Job) {
   }
   if (!job.provider_id || !["GENERATING","SAVING"].includes(job.state)) return;
   let provider: ProviderJob;
-  try { provider = await (await gateway(`/${encodeURIComponent(job.provider_id)}`)).json() as ProviderJob; }
+  try { provider = providerJob.parse(await getVideo(job.provider_id)); }
   catch(e) { await gatewayFailure(admin,job,e,false); return; }
   if (provider.status === "failed") { await patch(admin,job.id,{ state:"FAILED",provider_status:"failed",error:provider.error?.message ?? "Video generation failed." }); await release(admin,job.id); return; }
   if (provider.status !== "completed") { await patch(admin,job.id,{ provider_status:provider.status,progress:typeof provider.progress === "number" ? provider.progress : null,error:null,retry_after:null }); return; }
@@ -85,16 +74,16 @@ async function processJob(client: Client, admin: Client, job: Job) {
     const existing = await client.from("assets").select("*").eq("id",job.id).eq("user_id",job.user_id).maybeSingle(); check(existing.error);
     let asset = existing.data;
     if (!asset) {
-      const response = await gateway(`/${encodeURIComponent(job.provider_id)}/content`);
+      const response = await downloadVideo(job.provider_id);
       const blob = await response.blob();
       if (blob.size < 12 || blob.size > 120*1024*1024) throw new Error("Generated video exceeds the supported storage size.");
-      const type = response.headers.get("content-type") ?? "";
+      const type = blob.type;
       if (type.startsWith("image/")) throw new ProviderOutputError(`Provider returned an image (${type}), not a video.`);
       let meta: { duration:number; width:number; height:number };
       try { meta = inspectMp4(new Uint8Array(await blob.arrayBuffer())); } catch (err) { throw new ProviderOutputError(err instanceof Error ? err.message : "Invalid video."); }
       const path = `${job.user_id}/generated-video/${job.id}.mp4`;
       check((await client.storage.from("media").upload(path,blob,{contentType:"video/mp4",upsert:true})).error);
-      const q = await client.from("assets").upsert({ id:job.id,user_id:job.user_id,project_id:job.project_id,type:"AI_VIDEO",name:`AI-video-${job.id}.mp4`,storage_path:path,mime_type:"video/mp4",size:blob.size,duration:meta.duration,metadata:{ providerId:job.provider_id,settings:job.request,...meta,verified:"mp4-video-track" } }).select("*").single(); check(q.error); asset=q.data;
+      const q = await client.from("assets").upsert({ id:job.id,user_id:job.user_id,project_id:job.project_id,type:"AI_VIDEO",name:`AI-video-${job.id}.mp4`,storage_path:path,mime_type:"video/mp4",size:blob.size,duration:meta.duration,metadata:{ providerId:job.provider_id,settings:job.request,...meta,verified:"mp4-video-track", ...(provider.lovable_billed_milli_credits !== undefined ? { creditsCharged: provider.lovable_billed_milli_credits / 1000 } : {}) } }).select("*").single(); check(q.error); asset=q.data;
     }
     if (!asset) throw new Error("Video metadata could not be saved.");
     await patch(admin,job.id,{state:"COMPLETED",asset_id:asset.id,error:null}); await release(admin,job.id);
