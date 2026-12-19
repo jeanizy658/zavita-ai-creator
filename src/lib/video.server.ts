@@ -1,8 +1,9 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
-import { generateVideo, getVideo, downloadVideo, GatewayError } from "@lovable.dev/ai-gateway";
+import { generateVideo, getVideo, downloadVideo, GatewayError, type VideoRequest } from "@lovable.dev/ai-gateway";
 import { z } from "zod";
 import { videoInput, videoRequest, videoImageTypes, inspectMp4, type VideoInput } from "./video-settings";
+import { toolOperation, toolVideoInput, toolVideoRequest, type ToolVideoInput } from "./video-tool-settings";
 class ProviderOutputError extends Error {}
 type Client = SupabaseClient<Database>;
 type Job = Database["public"]["Tables"]["video_jobs"]["Row"];
@@ -33,10 +34,20 @@ async function gatewayFailure(admin: Client, job: Job, error: unknown, creating:
   await patch(admin, job.id, { state: creating ? "FAILED" : job.state, error: creating ? "Submission could not be confirmed. No automatic resubmission was made." : e.message });
   if (creating) await release(admin, job.id);
 }
-export async function enqueueVideo(client: Client, userId: string, id: string, settings: VideoInput) {
+async function enqueue(client: Client, userId: string, id: string, settings: VideoInput | ToolVideoInput) {
   if (process.env["AI_VIDEO_ENABLED"] === "false") throw new Error("Video generation is disabled.");
   if (settings.projectId) { const q = await client.from("projects").select("id").eq("id", settings.projectId).single(); check(q.error); }
-  if (settings.mode === "image" && settings.sourceAssetId) { const q = await client.from("assets").select("mime_type,size").eq("id", settings.sourceAssetId).single(); check(q.error); if (!q.data || !videoImageTypes(settings.model).includes(q.data.mime_type ?? "") || (q.data.size ?? 0) > 10*1024*1024) throw new Error("Select a supported image under 10 MB: " + videoImageTypes(settings.model).join(", ")); }
+  if (toolOperation(settings)) {
+    const tool = toolVideoInput.parse(settings);
+    const sourceId = tool.operation === "avatar" ? tool.sourceImageAssetId : tool.sourceVideoAssetId;
+    const q = await client.from("assets").select("mime_type,size").eq("id", sourceId!).single(); check(q.error);
+    const allowed = tool.operation === "avatar" ? ["image/png", "image/jpeg", "image/webp"] : ["video/mp4", "video/webm"];
+    const maximum = tool.operation === "avatar" ? 10 * 1024 * 1024 : 50 * 1024 * 1024;
+    if (!q.data || !allowed.includes(q.data.mime_type ?? "") || (q.data.size ?? 0) > maximum) throw new Error(tool.operation === "avatar" ? "Select a PNG, JPEG or WebP portrait under 10 MB." : "Select an MP4 or WebM source video under 50 MB.");
+  } else {
+    const generation = settings as VideoInput;
+    if (generation.mode === "image" && generation.sourceAssetId) { const q = await client.from("assets").select("mime_type,size").eq("id", generation.sourceAssetId).single(); check(q.error); if (!q.data || !videoImageTypes(generation.model).includes(q.data.mime_type ?? "") || (q.data.size ?? 0) > 10*1024*1024) throw new Error("Select a supported image under 10 MB: " + videoImageTypes(generation.model).join(", ")); }
+  }
   const admin = await adminClient();
   const existing = await client.from("video_jobs").select("*").eq("id",id).maybeSingle(); check(existing.error);
   if (existing.data) return existing.data;
@@ -45,19 +56,39 @@ export async function enqueueVideo(client: Client, userId: string, id: string, s
   const q = await admin.from("video_jobs").insert({ id, user_id:userId, project_id:settings.projectId, request:settings }).select("*").single(); check(q.error); if (!q.data) throw new Error("Request could not be saved.");
   return q.data;
 }
+export async function enqueueVideo(client: Client, userId: string, id: string, settings: VideoInput) { return enqueue(client, userId, id, settings); }
+export async function enqueueToolVideo(client: Client, userId: string, id: string, settings: ToolVideoInput) { return enqueue(client, userId, id, settings); }
+
+async function providerRequest(client: Client, job: Job): Promise<VideoRequest> {
+  if (toolOperation(job.request)) {
+    const settings = toolVideoInput.parse(job.request);
+    const sourceId = settings.operation === "avatar" ? settings.sourceImageAssetId : settings.sourceVideoAssetId;
+    const q = await client.from("assets").select("*").eq("id", sourceId!).eq("user_id", job.user_id).single(); check(q.error);
+    const allowed = settings.operation === "avatar" ? ["image/png", "image/jpeg", "image/webp"] : ["video/mp4", "video/webm"];
+    const maximum = settings.operation === "avatar" ? 10 * 1024 * 1024 : 50 * 1024 * 1024;
+    if (!q.data?.storage_path || !allowed.includes(q.data.mime_type ?? "")) throw new Error("Source media is unavailable or unsupported.");
+    const file = await client.storage.from("media").download(q.data.storage_path); check(file.error);
+    if (!file.data || file.data.size > maximum || file.data.size < 128) throw new Error("Source media is empty or exceeds the supported size.");
+    const { Buffer } = await import("node:buffer");
+    return toolVideoRequest(settings, { data: Buffer.from(await file.data.arrayBuffer()).toString("base64"), mime_type: q.data.mime_type ?? allowed[0]! });
+  }
+  const settings = videoInput.parse(job.request);
+  let image: { data:string; mime_type:string } | undefined;
+  if (settings.mode === "image" && settings.sourceAssetId) {
+    const q = await client.from("assets").select("*").eq("id",settings.sourceAssetId).eq("user_id",job.user_id).single(); check(q.error); if (!q.data?.storage_path || !["image/png","image/jpeg","image/webp"].includes(q.data.mime_type ?? "")) throw new Error("Source image unavailable.");
+    const file = await client.storage.from("media").download(q.data.storage_path); check(file.error); if (!file.data || file.data.size > 10*1024*1024) throw new Error("Source image exceeds 10 MB.");
+    const { Buffer } = await import("node:buffer"); image = { data:Buffer.from(await file.data.arrayBuffer()).toString("base64"), mime_type:q.data.mime_type ?? "image/png" };
+  }
+  return videoRequest(settings,image);
+}
+
 async function processJob(client: Client, admin: Client, job: Job) {
   if (job.retry_after && Date.parse(job.retry_after) > Date.now()) return;
   if (job.state === "QUEUED") {
     const claimed = await admin.rpc("claim_video_job", { job_id:job.id }); check(claimed.error); if (!claimed.data) return;
     try {
-      const settings = videoInput.parse(job.request); let image: { data:string; mime_type:string } | undefined;
-      if (settings.mode === "image" && settings.sourceAssetId) {
-        const q = await client.from("assets").select("*").eq("id",settings.sourceAssetId).eq("user_id",job.user_id).single(); check(q.error); if (!q.data?.storage_path || !["image/png","image/jpeg","image/webp"].includes(q.data.mime_type ?? "")) throw new Error("Source image unavailable.");
-        const file = await client.storage.from("media").download(q.data.storage_path); check(file.error); if (!file.data || file.data.size > 10*1024*1024) throw new Error("Source image exceeds 10 MB.");
-        const { Buffer } = await import("node:buffer"); image = { data:Buffer.from(await file.data.arrayBuffer()).toString("base64"), mime_type:q.data.mime_type ?? "image/png" };
-      }
-      const request = videoRequest(settings,image);
-      const p = request.model === "google/gemini-omni-1.1-flash" ? await generateVideo(request) : await generateVideo(request);
+      const request = await providerRequest(client, job);
+      const p = await generateVideo(request, { runId: job.id, metadata: { capability: toolOperation(job.request) ?? "video-generation" } });
       if (!p.id) throw new Error("Provider did not return a video job ID.");
       await patch(admin,job.id,{ provider_id:p.id, provider_status:p.status, state:"GENERATING", error:null, retry_after:null });
     } catch(e) { await gatewayFailure(admin,job,e,true); }
