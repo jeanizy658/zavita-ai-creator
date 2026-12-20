@@ -1,3 +1,10 @@
+# Additional AI modules
+- [ ] Connect enhancement, background and avatar screens to the existing private video queue; remove simulated results.
+- [ ] Connect voice synthesis and source-audio transcription, private persistence, history, download and Editor insertion.
+- [ ] Verify focused tests, build and signed-out layouts; review security and recovery paths.
+- [ ] Resume Lovable Cloud after user authorization and verify signed-in flows. Blocker: the resume tool refused because the workspace has no Cloud credits; add Cloud credits before connected checks.
+- [ ] Verify actual provider quality and end-to-end private storage on a signed-in account. Blocker: Cloud cannot resume and no usable session is available. No paid generation launched.
+
 # Phase 12
 - [x] Add controlled per-request Gemini Omni / Veo 3.1 Fast selection, preserving Gemini as default; validate supported settings without paid generation. 28 tests passed; browser model selection and layouts verified at 360/390/430 and desktop, with no page errors. Video calls use the typed SDK; authenticated generation remains unverified.
 - [x] Locate and inspect the user-selected Test B source photograph, 1790655266286.jpg; use the unchanged JPEG for both models. The portrait does not show legs or full-body walking, so those details cannot be assessed against the source.

@@ -1,4 +1,4 @@
-import { GatewayError, generateSpeech } from "@lovable.dev/ai-gateway";
+import { GatewayError, generateSpeech, transcribeAudio } from "@lovable.dev/ai-gateway";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
 import { validMp3, voiceRequest, type VoiceInput } from "./voice-settings";
@@ -32,10 +32,12 @@ export async function generateVoiceAudio(client: Client, userId: string, input: 
     const bytes = new Uint8Array(await blob.arrayBuffer());
     if (!validMp3(bytes)) throw new Error("The voice service returned invalid or empty audio. Nothing was saved.");
     const { Buffer } = await import("node:buffer");
-    const dataUrl = `data:audio/mpeg;base64,${Buffer.from(bytes).toString("base64")}`;
-    const updated = await client.from("ai_jobs").update({ output: { mimeType: "audio/mpeg", size: bytes.length }, error: null }).eq("id", input.requestId);
+    const path = `${userId}/generated-voice/${input.requestId}.mp3`;
+    const upload = await client.storage.from("media").upload(path, bytes, { contentType: "audio/mpeg", upsert: true });
+    if (upload.error) throw new Error("Voice generated, but private storage failed. No automatic regeneration was made.");
+    const updated = await client.from("ai_jobs").update({ output: { mimeType: "audio/mpeg", size: bytes.length, storagePath: path }, error: null }).eq("id", input.requestId);
     if (updated.error) throw new Error("Voice generated, but its status could not be saved. Keep this page open and retry saving the audio.");
-    return { jobId: input.requestId, dataUrl, size: bytes.length };
+    return { jobId: input.requestId, storagePath: path, size: bytes.length };
   } catch (error) {
     const safe = message(error);
     await client.from("ai_jobs").update({ status: "FAILED", error: safe }).eq("id", input.requestId);
@@ -43,7 +45,7 @@ export async function generateVoiceAudio(client: Client, userId: string, input: 
   }
 }
 
-export async function saveVoiceAudio(client: Client, userId: string, input: { jobId: string; dataUrl: string; duration: number }) {
+export async function saveVoiceAudio(client: Client, userId: string, input: { jobId: string; duration: number }) {
   const found = await client.from("ai_jobs").select("*").eq("id", input.jobId).eq("user_id", userId).single();
   if (found.error || !found.data || found.data.type !== "generateVoice") throw new Error("Voice generation not found.");
   const job = found.data;
@@ -54,14 +56,11 @@ export async function saveVoiceAudio(client: Client, userId: string, input: { jo
     return prior.data;
   }
   if (job.status !== "PROCESSING") throw new Error("This voice has already been closed. Start a new generation.");
-  const match = /^data:audio\/mpeg;base64,([A-Za-z0-9+/=]+)$/.exec(input.dataUrl);
-  if (!match?.[1]) throw new Error("The generated voice must be valid MP3 audio.");
-  const { Buffer } = await import("node:buffer");
-  const bytes = Buffer.from(match[1], "base64");
-  if (!validMp3(bytes)) throw new Error("Invalid or empty MP3 audio. Nothing was saved.");
   const path = `${userId}/generated-voice/${job.id}.mp3`;
-  const upload = await client.storage.from("media").upload(path, bytes, { contentType: "audio/mpeg", upsert: true });
-  if (upload.error) throw new Error(`Voice generated, but private storage failed: ${upload.error.message}. Retry saving without generating again.`);
+  const file = await client.storage.from("media").download(path);
+  if (file.error || !file.data) throw new Error("Saved voice audio is unavailable. No new generation was started.");
+  const bytes = new Uint8Array(await file.data.arrayBuffer());
+  if (!validMp3(bytes)) throw new Error("Invalid or empty MP3 audio. Nothing was saved.");
   const saved = await client.from("assets").upsert({
     id: job.id,
     user_id: userId,
@@ -78,4 +77,34 @@ export async function saveVoiceAudio(client: Client, userId: string, input: { jo
   const completed = await client.from("ai_jobs").update({ status: "COMPLETED", progress: 100, error: null, output: { assetId: saved.data.id, storagePath: path, duration: input.duration } }).eq("id", job.id);
   if (completed.error) throw new Error("Audio saved, but its history status could not be updated. Retry saving.");
   return saved.data;
+}
+
+export async function transcribeVoiceSource(client: Client, userId: string, input: { requestId: string; assetId: string; language: string }) {
+  if (process.env["AI_VOICE_ENABLED"] === "false" || process.env["AI_VOICE_ENABLED"] === "0") throw new Error("Voice processing is disabled.");
+  const source = await client.from("assets").select("*").eq("id", input.assetId).eq("user_id", userId).single();
+  if (source.error || !source.data?.storage_path || !["audio/mpeg", "audio/wav", "audio/x-wav", "audio/webm", "audio/mp4", "audio/ogg"].includes(source.data.mime_type ?? "")) throw new Error("Select a supported saved audio recording.");
+  if ((source.data.size ?? 0) < 1024 || (source.data.size ?? 0) > 25 * 1024 * 1024) throw new Error("Select a nonempty audio recording between 1 KB and 25 MB.");
+  const existing = await client.from("ai_jobs").select("*").eq("id", input.requestId).maybeSingle();
+  if (existing.error) throw new Error(existing.error.message);
+  if (existing.data) {
+    const output = existing.data.output;
+    if (existing.data.type === "transcribeVoice" && output && typeof output === "object" && !Array.isArray(output) && typeof output["text"] === "string") return { text: output["text"] };
+    throw new Error("This transcription was already submitted. No duplicate call was made.");
+  }
+  const insert = await client.from("ai_jobs").insert({ id: input.requestId, user_id: userId, type: "transcribeVoice", status: "PROCESSING", input: { assetId: input.assetId, language: input.language } });
+  if (insert.error) throw new Error(insert.error.message);
+  try {
+    const file = await client.storage.from("media").download(source.data.storage_path);
+    if (file.error || !file.data || file.data.size < 1024 || file.data.size > 25 * 1024 * 1024) throw new Error("The recording is unavailable, empty or too large.");
+    const result = await transcribeAudio({ model: "openai/gpt-transcribe", file: file.data, language: input.language }, { runId: input.requestId });
+    const text = typeof result === "string" ? result : result.text;
+    if (!text?.trim()) throw new Error("No speech was detected. Try another recording.");
+    const update = await client.from("ai_jobs").update({ status: "COMPLETED", progress: 100, output: { text }, error: null }).eq("id", input.requestId);
+    if (update.error) throw new Error(update.error.message);
+    return { text };
+  } catch (error) {
+    const safe = message(error);
+    await client.from("ai_jobs").update({ status: "FAILED", error: safe }).eq("id", input.requestId);
+    throw new Error(safe);
+  }
 }
