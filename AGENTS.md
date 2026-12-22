@@ -28,3 +28,9 @@
 - Save completed MP4s with job-keyed assets and deterministic private paths; retry storage separately from generation, because provider downloads expire and resubmission can bill twice.
 - Read actual video duration and dimensions before timeline insertion; never substitute requested duration for measured media metadata.
 - Process at most one queued video per managed cron or authenticated poll with a database worker lease; check persistent service pauses at both entry points to prevent parallel work and denied-call storms.
+
+
+## Additional AI modules
+- Reuse the private video queue and provider lock for enhancement, background editing and portrait avatars with operation-specific validated requests, because these are asynchronous video jobs and must share the existing deduplication and storage recovery.
+- Store generated narration bytes at job-keyed owner-only paths before returning, and finalize measured duration separately from inference, because retries and refresh must not repeat a billed synthesis.
+- Treat voice revoicing as transcription plus new narration, and background removal as solid-background video editing, because the configured services do not guarantee original-voice denoising or transparent-video output.

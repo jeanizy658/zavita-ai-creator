@@ -1,7 +1,7 @@
 # Additional AI modules
-- [ ] Connect enhancement, background and avatar screens to the existing private video queue; remove simulated results.
-- [ ] Connect voice synthesis and source-audio transcription, private persistence, history, download and Editor insertion.
-- [ ] Verify focused tests, build and signed-out layouts; review security and recovery paths.
+- [x] Connect enhancement, background and avatar screens to the existing private video queue; remove simulated results.
+- [x] Connect voice synthesis and source-audio transcription, private persistence, history, download and Editor insertion. Voice revoicing produces new narration, not denoising or speaker cloning. Background removal produces a solid background, not alpha transparency.
+- [x] Verify focused tests, build and signed-out controls at 360/390/430/1280 pixels: 32 tests pass; no overflow or page errors. Manual security/recovery inspection completed; automatic review unavailable on Free plan.
 - [ ] Resume Lovable Cloud after user authorization and verify signed-in flows. Blocker: the resume tool refused because the workspace has no Cloud credits; add Cloud credits before connected checks.
 - [ ] Verify actual provider quality and end-to-end private storage on a signed-in account. Blocker: Cloud cannot resume and no usable session is available. No paid generation launched.
 

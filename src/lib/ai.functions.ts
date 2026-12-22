@@ -22,6 +22,10 @@ function providerFor(capability: AiCapability): Provider {
   switch (capability) {
     case "generateImage":
     case "generateVideo":
+    case "enhanceVideo":
+    case "enhanceVoice":
+    case "removeBackground":
+    case "generateAvatar":
       return hasLovable ? "lovable" : null;
     case "analyzeContent":
     case "generateCaptions":
@@ -30,12 +34,6 @@ function providerFor(capability: AiCapability): Provider {
     case "generateTextSuggestions":
     case "generateSoundDesign":
       return hasLovable ? "lovable" : null;
-    // No media-processing provider is wired yet — these must not fake results.
-    case "enhanceVideo":
-    case "enhanceVoice":
-    case "removeBackground":
-    case "generateAvatar":
-      return null;
   }
 }
 
@@ -108,6 +106,9 @@ export const runAiCapability = createServerFn({ method: "POST" })
 
     if (capability === "generateVideo") {
       return { ok: false, code: "INVALID_INPUT", message: "Use AI Video Studio to submit a validated asynchronous video request." };
+    }
+    if (["enhanceVideo", "removeBackground", "generateAvatar", "enhanceVoice"].includes(capability)) {
+      return { ok: false, code: "INVALID_INPUT", message: "Use the matching AI studio to submit source media and supported settings. AI Voice regenerates narration; it does not denoise the original recording." };
     }
 
     const provider = providerFor(capability);

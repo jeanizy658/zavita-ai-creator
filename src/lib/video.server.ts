@@ -34,18 +34,23 @@ async function gatewayFailure(admin: Client, job: Job, error: unknown, creating:
   await patch(admin, job.id, { state: creating ? "FAILED" : job.state, error: creating ? "Submission could not be confirmed. No automatic resubmission was made." : e.message });
   if (creating) await release(admin, job.id);
 }
+function assertToolEnabled(settings: ToolVideoInput) {
+  const flag = settings.operation === "enhance" ? "AI_ENHANCE_ENABLED" : settings.operation === "background" ? "AI_BACKGROUND_ENABLED" : "AI_AVATAR_ENABLED";
+  if (["false", "0"].includes(process.env[flag] ?? "")) throw new Error("This AI module is disabled.");
+}
 async function enqueue(client: Client, userId: string, id: string, settings: VideoInput | ToolVideoInput) {
   if (process.env["AI_VIDEO_ENABLED"] === "false") throw new Error("Video generation is disabled.");
   if (settings.projectId) { const q = await client.from("projects").select("id").eq("id", settings.projectId).single(); check(q.error); }
   if (toolOperation(settings)) {
     const tool = toolVideoInput.parse(settings);
+    assertToolEnabled(tool);
     const sourceId = tool.operation === "avatar" ? tool.sourceImageAssetId : tool.sourceVideoAssetId;
     const q = await client.from("assets").select("mime_type,size").eq("id", sourceId!).single(); check(q.error);
     const allowed = tool.operation === "avatar" ? ["image/png", "image/jpeg", "image/webp"] : ["video/mp4", "video/webm"];
     const maximum = tool.operation === "avatar" ? 10 * 1024 * 1024 : 50 * 1024 * 1024;
     if (!q.data || !allowed.includes(q.data.mime_type ?? "") || (q.data.size ?? 0) > maximum) throw new Error(tool.operation === "avatar" ? "Select a PNG, JPEG or WebP portrait under 10 MB." : "Select an MP4 or WebM source video under 50 MB.");
   } else {
-    const generation = settings as VideoInput;
+    const generation = videoInput.parse(settings);
     if (generation.mode === "image" && generation.sourceAssetId) { const q = await client.from("assets").select("mime_type,size").eq("id", generation.sourceAssetId).single(); check(q.error); if (!q.data || !videoImageTypes(generation.model).includes(q.data.mime_type ?? "") || (q.data.size ?? 0) > 10*1024*1024) throw new Error("Select a supported image under 10 MB: " + videoImageTypes(generation.model).join(", ")); }
   }
   const admin = await adminClient();
@@ -62,6 +67,7 @@ export async function enqueueToolVideo(client: Client, userId: string, id: strin
 async function providerRequest(client: Client, job: Job): Promise<VideoRequest> {
   if (toolOperation(job.request)) {
     const settings = toolVideoInput.parse(job.request);
+    assertToolEnabled(settings);
     const sourceId = settings.operation === "avatar" ? settings.sourceImageAssetId : settings.sourceVideoAssetId;
     const q = await client.from("assets").select("*").eq("id", sourceId!).eq("user_id", job.user_id).single(); check(q.error);
     const allowed = settings.operation === "avatar" ? ["image/png", "image/jpeg", "image/webp"] : ["video/mp4", "video/webm"];

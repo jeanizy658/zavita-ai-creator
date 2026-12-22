@@ -1,7 +1,7 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Clapperboard, Download, Loader2, Mic, RefreshCw, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ModuleHeader } from "@/components/zavita/ModuleHeader";
@@ -30,6 +30,7 @@ function AiVoiceScreen() {
   const [error, setError] = useState<string | null>(null); const [notice, setNotice] = useState<string | null>(null);
   const request = useRef<{ key: string; id: string } | null>(null); const transcriptRequest = useRef<{ key: string; id: string } | null>(null);
   const lock = useRef(false); const input = useRef<HTMLInputElement>(null); const account = useRef(user?.id); account.current = user?.id;
+  useEffect(() => { setSelected(null); setSourceId(""); setError(null); setNotice(null); request.current = null; transcriptRequest.current = null; }, [user?.id]);
   const query = useQuery({ queryKey: ["voice-workspace", user?.id], enabled: Boolean(user), retry: false, queryFn: async () => {
     const [assets, jobs] = await Promise.all([listAssets(), supabase.from("ai_jobs").select("*").eq("type", "generateVoice").order("created_at", { ascending: false }).limit(30)]);
     if (jobs.error) throw new Error(jobs.error.message);

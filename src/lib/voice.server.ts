@@ -18,7 +18,13 @@ export async function generateVoiceAudio(client: Client, userId: string, input: 
   }
   const existing = await client.from("ai_jobs").select("*").eq("id", input.requestId).eq("user_id", userId).maybeSingle();
   if (existing.error) throw new Error(existing.error.message);
-  if (existing.data) throw new Error(existing.data.status === "FAILED" ? existing.data.error ?? "This voice request failed. Start a new request." : "This voice request was already submitted. No duplicate generation was made.");
+  if (existing.data) {
+    const output = existing.data.output;
+    if (existing.data.type === "generateVoice" && output && typeof output === "object" && !Array.isArray(output) && typeof output["storagePath"] === "string") {
+      return { jobId: existing.data.id, storagePath: output["storagePath"], size: typeof output["size"] === "number" ? output["size"] : 0 };
+    }
+    throw new Error(existing.data.status === "FAILED" ? existing.data.error ?? "This voice request failed. Start a new request." : "This voice request was already submitted. No duplicate generation was made.");
+  }
 
   const settings = { script: input.script, profile: input.profile, language: input.language, projectId: input.projectId };
   const inserted = await client.from("ai_jobs").insert({ id: input.requestId, user_id: userId, project_id: input.projectId, type: "generateVoice", status: "QUEUED", input: settings }).select("id").single();
@@ -31,7 +37,6 @@ export async function generateVoiceAudio(client: Client, userId: string, input: 
     const blob = await audio.blob();
     const bytes = new Uint8Array(await blob.arrayBuffer());
     if (!validMp3(bytes)) throw new Error("The voice service returned invalid or empty audio. Nothing was saved.");
-    const { Buffer } = await import("node:buffer");
     const path = `${userId}/generated-voice/${input.requestId}.mp3`;
     const upload = await client.storage.from("media").upload(path, bytes, { contentType: "audio/mpeg", upsert: true });
     if (upload.error) throw new Error("Voice generated, but private storage failed. No automatic regeneration was made.");
@@ -52,7 +57,8 @@ export async function saveVoiceAudio(client: Client, userId: string, input: { jo
   const prior = await client.from("assets").select("*").eq("id", job.id).eq("user_id", userId).maybeSingle();
   if (prior.error) throw new Error(prior.error.message);
   if (prior.data) {
-    await client.from("ai_jobs").update({ status: "COMPLETED", progress: 100, error: null, output: { assetId: prior.data.id, storagePath: prior.data.storage_path, duration: prior.data.duration } }).eq("id", job.id);
+    const completed = await client.from("ai_jobs").update({ status: "COMPLETED", progress: 100, error: null, output: { assetId: prior.data.id, storagePath: prior.data.storage_path, duration: prior.data.duration } }).eq("id", job.id);
+    if (completed.error) throw new Error("Audio saved, but its history status could not be updated. Retry saving.");
     return prior.data;
   }
   if (job.status !== "PROCESSING") throw new Error("This voice has already been closed. Start a new generation.");

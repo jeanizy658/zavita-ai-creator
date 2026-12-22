@@ -1,8 +1,10 @@
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
+import { useMutation } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Clapperboard, Download, Image as ImageIcon, Loader2, Plus, RefreshCw, Sparkles, Upload, Wand2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { BottomNavigation } from "@/components/zavita/BottomNavigation";
 import { ModuleHeader } from "@/components/zavita/ModuleHeader";
 import { useAuth } from "@/lib/auth";
 import { useStudio } from "@/lib/studio-store";
@@ -37,6 +39,9 @@ export function VideoToolWorkspace({ title, subtitle, heading, description, sett
   const submit = useServerFn(submitToolVideo);
   const sync = useServerFn(syncVideos);
   const resume = useServerFn(resumeVideoService);
+  const submitting = useMutation({ mutationFn: submit });
+  const resuming = useMutation({ mutationFn: resume });
+  const identity = useRef(user?.id); identity.current = user?.id;
   const operation = settings.operation;
   const sourceId = operation === "avatar" ? settings.sourceImageAssetId : settings.sourceVideoAssetId;
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -64,9 +69,11 @@ export function VideoToolWorkspace({ title, subtitle, heading, description, sett
   const sources = assets.filter((asset) => allowed.includes(asset.mime_type ?? "") && (asset.size ?? 0) <= maximum);
 
   const loadMedia = useCallback(async () => {
+    const account = identity.current;
     const [media, savedProjects] = await Promise.all([listAssets(), listProjects()]);
     const mediaUrls = await Promise.all(media.map(async (item) => [item.id, await signedUrl(item.storage_path)] as const));
     const thumbUrls = await Promise.all(media.map(async (item) => [item.id, await signedUrl(item.thumbnail_url)] as const));
+    if (identity.current !== account) return;
     setAssets(media);
     setProjects(savedProjects);
     setUrls(Object.fromEntries(mediaUrls.filter((entry): entry is readonly [string, string] => Boolean(entry[1]))));
@@ -76,26 +83,32 @@ export function VideoToolWorkspace({ title, subtitle, heading, description, sett
   const refresh = useCallback(async () => {
     if (syncLock.current) return;
     syncLock.current = true;
+    const account = identity.current;
     try {
       const result = await sync();
+      if (identity.current !== account) return;
       setJobs(result.jobs.filter((job) => toolOperation(job.request) === operation));
       setBlocked(result.blocked);
       await loadMedia();
-      setError(null);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Processing status is unavailable.");
+      if (identity.current === account) setError(cause instanceof Error ? cause.message : "Processing status is unavailable.");
     } finally {
       syncLock.current = false;
     }
   }, [sync, loadMedia, operation]);
 
   useEffect(() => {
-    setJobs([]); setAssets([]); setUrls({}); setThumbs({}); setSelected(null); setError(null); setBlocked(null); request.current = null;
+    setJobs([]); setAssets([]); setUrls({}); setThumbs({}); setSelected(null); setError(null); setBlocked(null); setNotice(null); request.current = null;
     if (!user) return;
     void refresh();
+
+  }, [user?.id, operation, refresh]);
+
+  useEffect(() => {
+    if (!user || !jobs.some(job => !["COMPLETED", "FAILED"].includes(job.state))) return;
     const timer = setInterval(() => void refresh(), 8000);
     return () => clearInterval(timer);
-  }, [user?.id, operation, refresh]);
+  }, [user?.id, jobs, refresh]);
 
   useEffect(() => {
     if (studio.projectId && settings.projectId !== studio.projectId) onChange({ ...settings, projectId: studio.projectId });
@@ -113,7 +126,9 @@ export function VideoToolWorkspace({ title, subtitle, heading, description, sett
     try {
       const key = JSON.stringify(valid.data);
       if (request.current?.key !== key) request.current = { key, id: crypto.randomUUID() };
-      const job = await submit({ data: { requestId: request.current.id, settings: valid.data } });
+      const account = identity.current;
+      const job = await submitting.mutateAsync({ data: { requestId: request.current.id, settings: valid.data } });
+      if (identity.current !== account) return;
       request.current = null;
       setSelected(job.id);
       setJobs((rows) => [job, ...rows.filter((row) => row.id !== job.id)]);
@@ -186,7 +201,7 @@ export function VideoToolWorkspace({ title, subtitle, heading, description, sett
   };
 
   const selectClass = "mt-2 h-11 w-full rounded-lg border border-border bg-surface px-3 text-[13px] text-foreground outline-none focus:border-accent";
-  return <div className="min-h-[100dvh] bg-background pb-10">
+  return <div className="min-h-[100dvh] bg-background pb-32">
     <ModuleHeader title={title} subtitle={subtitle} />
     <main className="mx-auto grid max-w-[1000px] gap-7 px-4 pt-5 md:grid-cols-2">
       <section className="min-w-0">
@@ -219,7 +234,7 @@ export function VideoToolWorkspace({ title, subtitle, heading, description, sett
         <p className="mt-2 text-center text-[10px] leading-relaxed text-muted-foreground">Processing starts only when you press the button. Provider usage may consume workspace credits.</p>
         {error && <p role="alert" className="mt-3 break-words text-xs text-destructive">{error}</p>}
         {notice && <p role="status" className="mt-3 text-xs text-accent">{notice}</p>}
-        {blocked && <div className="mt-3"><p role="alert" className="break-words text-xs text-destructive">{blocked}</p><Button variant="outline" className="mt-2" onClick={() => void resume().then(() => refresh()).catch((cause) => setError(cause instanceof Error ? cause.message : "Could not resume service."))}>Resume after access is restored</Button></div>}
+        {blocked && <div className="mt-3"><p role="alert" className="break-words text-xs text-destructive">{blocked}</p><Button variant="outline" className="mt-2" onClick={() => void resuming.mutateAsync(undefined).then(() => refresh()).catch((cause) => setError(cause instanceof Error ? cause.message : "Could not resume service."))}>Resume after access is restored</Button></div>}
       </section>
       <section className="min-w-0">
         <div className="flex aspect-[9/10] items-center justify-center overflow-hidden rounded-2xl border border-border bg-surface">
@@ -234,5 +249,6 @@ export function VideoToolWorkspace({ title, subtitle, heading, description, sett
         <div className="space-y-2">{jobs.map((job) => { const item = assets.find((asset) => asset.id === job.asset_id); return <Button key={job.id} variant="outline" onClick={() => reopen(job)} className={cn("h-auto w-full justify-start gap-3 p-2 text-left", selected === job.id && "border-accent")}><span className="flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-md bg-surface-2">{item && thumbs[item.id] ? <img src={thumbs[item.id]} alt="" loading="lazy" className="size-full object-cover" /> : <Clapperboard className="text-muted-foreground" />}</span><span className="min-w-0 flex-1"><span className="block truncate text-xs">{item?.name ?? `${title} request`}</span><span className="block text-[10px] text-muted-foreground">{item?.duration ? formatDuration(item.duration) : "Processing"} · {stateLabels[job.state]}</span><span className="block text-[10px] text-muted-foreground">{new Date(job.created_at).toLocaleDateString()}</span></span></Button>; })}</div>
       </section>
     </main>
+    {isAvatar && <BottomNavigation />}
   </div>;
 }
