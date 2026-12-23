@@ -1,3 +1,14 @@
+# Phase 13
+- [ ] Implement non-destructive timeline editing, history, locks, zoom and project-settings persistence.
+- [ ] Connect AI Smart Editor to a validated, approval-only plan and timestamped transcription.
+- [ ] Implement SRT correction/import/export, cinematic preview, supported effects, reframing and audio mixing.
+- [ ] Replace simulated export with real browser rendering and new-asset saving.
+- [ ] Verify unit rules, browser workflows, compilation and security.
+- [ ] Verify authenticated Cloud persistence and billed AI processing. Waiting on Cloud reactivation/credits and a signed-in session.
+- [ ] Complete advanced scene/pause detection, segmentation, subject-aware reframing and unsupported production effects. Waiting on a suitable processing service; no simulation.
+- [x] Read the complete Phase 13 brief.
+- [ ] Include manual subject framing, encoder capability-based export, cancellation, private result versions and the detailed Phase 13 final report.
+
 # Additional AI modules
 - [x] Connect enhancement, background and avatar screens to the existing private video queue; remove simulated results.
 - [x] Connect voice synthesis and source-audio transcription, private persistence, history, download and Editor insertion. Voice revoicing produces new narration, not denoising or speaker cloning. Background removal produces a solid background, not alpha transparency.

@@ -4,6 +4,8 @@ import { useAuth } from "@/lib/auth";
 import { createProject, getProject, listClips, type Asset } from "@/lib/data";
 import { supabase } from "@/integrations/supabase/client";
 import { signedUrl } from "@/lib/storage";
+import { reconcileHistory, type EditHistory, type EditClip } from "@/lib/editor-model";
+import type { Json } from "@/integrations/supabase/types";
 
 export type TrackId = "main" | "overlay" | "photo" | "text" | "ai" | "audio";
 
@@ -18,6 +20,11 @@ export type TimelineMedia = {
   source?: string | undefined;
   assetType?: string | undefined;
   visible?: boolean;
+  locked?: boolean;
+  volume?: number;
+  sourceOffset?: number;
+  speed?: number;
+  edit?: EditClip;
 };
 
 export type EnhanceMode = "Natural" | "Balanced" | "Pro";
@@ -51,6 +58,9 @@ type StudioValue = {
   refreshProject: () => Promise<void>;
 
   timelineMedia: TimelineMedia[];
+  editHistory: EditHistory | null;
+  saveEditHistory: (history: EditHistory) => Promise<void>;
+  editSaving: boolean;
   addToTimeline: (items: Omit<TimelineMedia, "id">[]) => void;
   selectedMedia: string[];
   setSelectedMedia: (ids: string[]) => void;
@@ -119,6 +129,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [projectError, setProjectError] = useState<string | null>(null);
   const request = useRef(0);
   const ensurePending = useRef<Promise<string> | null>(null);
+  const [editHistory, setEditHistory] = useState<EditHistory | null>(null);
+  const [editSaving, setEditSaving] = useState(false);
+  const saveBusy = useRef(false);
+  const projectRecord = useRef<{id: string; updatedAt: string; settings: Json} | null>(null);
   const [timelineMedia, setTimelineMedia] = useState<TimelineMedia[]>([]);
   const [selectedMedia, setSelectedMedia] = useState<string[]>([]);
 
@@ -143,9 +157,13 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         const source = await signedUrl(asset?.storage_path ?? asset?.file_url);
         return { id: clip.id, trackId: ({ MAIN: "main", OVERLAY: "overlay", PHOTO: "photo", TEXT: "text", AI_VISUAL: "ai", AUDIO: "audio" } as const)[clip.track_type],
           label: clip.label ?? asset?.name ?? "Media", duration: Number(clip.duration), start: Number(clip.start_time),
-          assetId: asset?.id, assetType: asset?.type, image: image ?? undefined, source: source ?? undefined, visible: clip.visible };
+          assetId: asset?.id, assetType: asset?.type, image: image ?? undefined, source: source ?? undefined, visible: clip.visible, locked: clip.locked, volume: clip.volume };
       }));
       if (ticket !== request.current) return;
+      const base: EditClip[] = hydrated.map(c=>({ id:c.id, assetId:c.assetId ?? null, trackId:c.trackId, label:c.label, start:c.start, duration:c.duration, sourceOffset:0, sourceDuration:c.duration, speed:1, visible:c.visible, locked:c.locked, volume:c.volume, fadeIn:0, fadeOut:0, transition:"none", grade:{brightness:1,contrast:1,saturation:1,exposure:0} }));
+      const settings = project.settings && typeof project.settings === "object" && !Array.isArray(project.settings) ? project.settings : {};
+      setEditHistory(reconcileHistory(settings["editor13"], base));
+      projectRecord.current = {id:project.id, updatedAt:project.updated_at, settings:project.settings};
       setProjectId(project.id); setProjectName(project.title); setTimelineMedia(hydrated);
       localStorage.setItem(`zavita-project-${user.id}`, project.id);
     } catch (e) {
@@ -172,11 +190,33 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }, [user?.id, projectId, openProject]);
   useEffect(() => {
     request.current++; ensurePending.current = null;
+    setEditHistory(null); projectRecord.current=null; setEditSaving(false);
     setProjectId(null); setProjectName("New project"); setTimelineMedia([]); setSelectedMedia([]); setProjectError(null); setProjectLoading(false);
     if (!user) return;
     const stored = localStorage.getItem(`zavita-project-${user.id}`);
     if (stored) void openProject(stored).catch(() => {});
   }, [user?.id, openProject]);
+
+  const saveEditHistory = useCallback(async (history: EditHistory) => {
+    const record = projectRecord.current;
+    if (!user || !record || record.id !== projectId) throw new Error("Sign in and open a saved project to edit.");
+    if (saveBusy.current) throw new Error("Wait for the current edit to save.");
+    saveBusy.current=true; setEditSaving(true);
+    const ticket=request.current;
+    try {
+      const previous=record.settings && typeof record.settings==="object" && !Array.isArray(record.settings) ? record.settings : {};
+      const settings: Json={...previous, editor13:JSON.parse(JSON.stringify(history)) as Json};
+      const updatedAt=new Date().toISOString();
+      const {data,error}=await supabase.from("projects").update({settings,updated_at:updatedAt,duration:Math.max(0,...history.present.clips.map(c=>c.start+c.duration))}).eq("id",record.id).eq("user_id",user.id).eq("updated_at",record.updatedAt).select("id,updated_at,settings").maybeSingle();
+      if(error) throw new Error(error.message);
+      if(!data) throw new Error("This project changed elsewhere. Reopen it before editing again.");
+      if(ticket===request.current) { projectRecord.current={id:data.id,updatedAt:data.updated_at,settings:data.settings}; setEditHistory(history); }
+    } finally {saveBusy.current=false; if(ticket===request.current)setEditSaving(false);}
+  },[user?.id, projectId]);
+  const editedMedia = useMemo<TimelineMedia[]>(()=> editHistory ? editHistory.present.clips.map(c=>{
+    const media=timelineMedia.find(m=>m.assetId===c.assetId && c.assetId!==null);
+    return {...media,id:c.id,assetId:c.assetId ?? undefined,trackId:c.trackId,label:c.label,duration:c.duration,start:c.start,visible:c.visible,locked:c.locked,volume:c.volume,sourceOffset:c.sourceOffset,speed:c.speed,edit:c};
+  }) : timelineMedia, [editHistory,timelineMedia]);
 
   const [enhanceMode, setEnhanceMode] = useState<EnhanceMode>("Balanced");
   const [enhanceIntensity, setEnhanceIntensity] = useState(50);
@@ -223,7 +263,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const value = useMemo<StudioValue>(
     () => ({
       projectName, projectId, projectLoading, projectError, openProject, ensureProject, refreshProject,
-      timelineMedia,
+      timelineMedia: editedMedia, editHistory, saveEditHistory, editSaving,
       addToTimeline: (items) =>
         setTimelineMedia((prev) => [
           ...prev,
@@ -286,7 +326,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     }),
     [
       projectName, projectId, projectLoading, projectError, openProject, ensureProject, refreshProject,
-      timelineMedia,
+      timelineMedia, editedMedia, editHistory, saveEditHistory, editSaving,
       selectedMedia,
       enhanceMode,
       enhanceIntensity,
