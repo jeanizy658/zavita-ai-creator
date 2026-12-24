@@ -1,5 +1,5 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useMemo } from "react";
 import {
   ChevronLeft,
   Copy,
@@ -26,9 +26,12 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { Timeline, TIMELINE_DURATION } from "@/components/zavita/Timeline";
+import { Timeline } from "@/components/zavita/Timeline";
 import { AddToProjectSheet } from "@/components/zavita/AddToProjectSheet";
 import { useStudio } from "@/lib/studio-store";
+import { ProductionControls } from "@/components/zavita/ProductionControls";
+import { ProductionPreview } from "@/components/zavita/ProductionPreview";
+import { splitClip, duplicateClip, deleteEditClip, pushHistory, travelHistory, type NEUTRAL_GRADE } from "@/lib/editor-model";
 import { SectionHeader } from "@/components/zavita/SectionHeader";
 import editorFrame from "@/assets/editor-frame.jpg";
 import ill1 from "@/assets/ai-ill-1.jpg";
@@ -106,7 +109,14 @@ function EditorScreen() {
   const [addOpen, setAddOpen] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const { timelineMedia, projectName, projectLoading, projectError } = useStudio();
+  const { timelineMedia, projectId, projectName, projectLoading, projectError, editHistory, saveEditHistory, editSaving, importTemporaryMedia } = useStudio();
+  const [selectedClip,setSelectedClip]=useState<string|null>(null);
+  const localFiles=useRef<HTMLInputElement>(null);
+  const [importing,setImporting]=useState(false);
+  const [frameX,setFrameX]=useState(0.5),[frameY,setFrameY]=useState(0.5);
+  const [previewGrade,setPreviewGrade]=useState<typeof NEUTRAL_GRADE|null>(null);
+  useEffect(()=>{setFrameX(editHistory?.present.frameX??0.5);setFrameY(editHistory?.present.frameY??0.5);},[projectId]);
+  const previewSnapshot=useMemo(()=>editHistory?{...editHistory.present,clips:editHistory.present.clips.map(c=>c.id===selectedClip&&previewGrade?{...c,grade:previewGrade}:c)}:null,[editHistory,selectedClip,previewGrade]);
   const player = useRef<HTMLVideoElement>(null);
   const audioPlayer = useRef<HTMLAudioElement>(null);
   const [playError, setPlayError] = useState<string | null>(null);
@@ -114,17 +124,8 @@ function EditorScreen() {
   const currentAudio = timelineMedia.find((m) => m.trackId === "audio" && playhead >= (m.start ?? 0) && playhead < (m.start ?? 0) + m.duration) ?? timelineMedia.find((m) => m.trackId === "audio");
   const imageMedia = timelineMedia.find((m) => ["photo", "overlay", "ai"].includes(m.trackId) && playhead >= (m.start ?? 0) && playhead < (m.start ?? 0) + m.duration) ?? timelineMedia.find((m) => ["photo", "overlay", "ai"].includes(m.trackId));
   const totalDuration = Math.max(0, ...timelineMedia.map((m) => (m.start ?? 0) + m.duration));
-  const seek = (seconds: number) => {
-    setPlayhead(seconds);
-    if (player.current && current) player.current.currentTime = Math.max(0, Math.min(current.duration, seconds - (current.start ?? 0)));
-    if (!current && audioPlayer.current) audioPlayer.current.currentTime = seconds;
-  };
-  const togglePlayback = async () => {
-    const el = current ? player.current : audioPlayer.current;
-    if (!el) return;
-    try { if (el.paused) await el.play(); else el.pause(); setPlayError(null); }
-    catch { setPlayError("This media cannot be played by this browser. Import a compatible file."); }
-  };
+  const seek = (seconds: number) => {setPlaying(false);setPlayhead(seconds);};
+  const togglePlayback = () => {if(!timelineMedia.length)return; if(playhead>=totalDuration)setPlayhead(0);setPlaying(p=>!p);};
   const mediaCount = useRef(timelineMedia.length);
 
   useEffect(() => {
@@ -139,10 +140,15 @@ function EditorScreen() {
     return;
   }, [timelineMedia]);
   const onTool = (id: string) => {
-    setTool(id);
-    if (!["enhance", "voice"].includes(id)) setPlayError("This editing operation is not configured for stored media yet.");
-    if (id === "enhance") navigate({ to: "/ai-enhance" });
-    if (id === "voice") navigate({ to: "/ai-voice" });
+    setTool(id);setPlayError(null);setPlaying(false);
+    if(id==="enhance") {void navigate({to:"/ai-enhance"});return;}
+    if(id==="voice") {void navigate({to:"/ai-voice"});return;}
+    if(!selectedClip||!editHistory){setPlayError("Select a timeline clip first.");return;}
+    try{
+      const s=editHistory.present;
+      const next=id==="split"?splitClip(s,selectedClip,playhead,crypto.randomUUID()):id==="duplicate"?duplicateClip(s,selectedClip,crypto.randomUUID()):id==="delete"?deleteEditClip(s,selectedClip):null;
+      if(next)void saveEditHistory(pushHistory(editHistory,next)).then(()=>{if(id==="delete")setSelectedClip(null);}).catch(e=>setPlayError(e.message));
+    }catch(e){setPlayError(e instanceof Error?e.message:"Editing failed.");}
   };
 
   const onTab = (id: string) => {
@@ -187,6 +193,14 @@ function EditorScreen() {
       </header>
 
       <div className="mx-auto w-full max-w-[560px] px-4">
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline" disabled={!editHistory?.past.length||editSaving} onClick={()=>editHistory&&void saveEditHistory(travelHistory(editHistory,"undo")).catch(e=>setPlayError(e.message))}>Undo</Button>
+          <Button size="sm" variant="outline" disabled={!editHistory?.future.length||editSaving} onClick={()=>editHistory&&void saveEditHistory(travelHistory(editHistory,"redo")).catch(e=>setPlayError(e.message))}>Redo</Button>
+          <span className="text-[10px] text-muted-foreground">{editSaving?"Saving edit…":projectId?"Private project":"Temporary local session"}</span>
+          {!projectId&&<Button size="sm" variant="outline" disabled={importing} onClick={()=>localFiles.current?.click()}>{importing?"Reading files…":"Edit local files"}</Button>}
+          <input ref={localFiles} type="file" accept="video/*,image/*,audio/*" multiple className="hidden" aria-label="Import local editing media" onChange={async e=>{const files=Array.from(e.target.files??[]);e.target.value="";setImporting(true);try{await importTemporaryMedia(files);setPlayError(null);}catch(e){setPlayError(e instanceof Error?e.message:"Import failed.");}finally{setImporting(false);}}}/>
+        </div>
+        {!projectId&&<p className="mt-2 text-[11px] text-muted-foreground">Local files and edits are temporary until you leave or reload. For persistent editing, sign in and use Add media to project. Export downloads a real edited file.</p>}
         {/* Preview */}
         <section className="animate-rise mt-4">
           <div
@@ -197,8 +211,7 @@ function EditorScreen() {
                 : "rounded-2xl",
             )}
           >
-            {current?.source ? <video ref={player} src={current.source} playsInline preload="metadata" controls className="aspect-video w-full object-contain" onTimeUpdate={(e) => setPlayhead((current.start ?? 0) + e.currentTarget.currentTime)} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} onError={() => setPlayError("Unable to play this video. Choose a compatible file.")} /> : imageMedia?.source ? <img src={imageMedia.source} alt={imageMedia.label} className="aspect-video w-full object-contain" /> : <div className="flex aspect-video items-center justify-center bg-surface text-[12px] text-muted-foreground">{projectLoading ? "Restoring project…" : "No video selected"}</div>}
-            {currentAudio?.source && <audio ref={audioPlayer} src={currentAudio.source} controls preload="metadata" className="w-full" onPlay={() => { if (!current) setPlaying(true); }} onPause={() => { if (!current) setPlaying(false); }} onTimeUpdate={(e) => { if (!current) setPlayhead(e.currentTarget.currentTime); }} />}
+            {previewSnapshot?.clips.length ? <ProductionPreview snapshot={previewSnapshot} media={timelineMedia} time={playhead} playing={playing} onTime={setPlayhead} onEnded={()=>setPlaying(false)} frameX={frameX} frameY={frameY}/> : <div className="flex aspect-video items-center justify-center bg-surface text-xs text-muted-foreground">{projectLoading?"Restoring project…":"No media selected"}</div>}
             {playError && <p role="alert" className="p-2 text-[11px] text-destructive">{playError}</p>}
             {projectError && <p role="alert" className="p-2 text-[11px] text-destructive">{projectError}</p>}
             <Button variant="ghost"
@@ -210,7 +223,8 @@ function EditorScreen() {
             </Button>
             <div className="absolute inset-x-0 bottom-0 flex items-center gap-3 bg-background/60 px-3 py-2 backdrop-blur-md">
               <Button variant="ghost"
-                onClick={() => void togglePlayback()}
+                disabled={!timelineMedia.length}
+                onClick={togglePlayback}
                 aria-label={playing ? "Pause" : "Play"}
                 className="flex size-8 items-center justify-center rounded-full bg-gradient-brand shadow-glow-sm active:scale-95"
               >
@@ -244,6 +258,7 @@ function EditorScreen() {
           <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 pb-1">
             {QUICK_TOOLS.map((t) => (
               <Button variant="ghost"
+                disabled={editSaving}
                 key={t.id}
                 onClick={() => onTool(t.id)}
                 className={cn(
@@ -264,12 +279,13 @@ function EditorScreen() {
         {/* Timeline */}
         <section className="animate-rise mt-6">
           <SectionHeader title="Timeline" />
-          <Timeline playhead={playhead} onPlayheadChange={seek} />
+          <Timeline playhead={playhead} onPlayheadChange={seek} selectedClip={selectedClip} onClipSelect={setSelectedClip} />
           <p className="mt-2 text-center text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
             Drag the timeline to move the playhead
           </p>
         </section>
 
+        <ProductionControls selectedId={selectedClip} tool={tool} tab={tab} frameX={frameX} frameY={frameY} onFrame={(x,y)=>{setFrameX(x);setFrameY(y);}} onGradePreview={setPreviewGrade}/>
         {/* Mode panel */}
         {tab !== "edit" ? (
           <section className="animate-rise mt-5 surface-card p-4">
@@ -279,7 +295,7 @@ function EditorScreen() {
             <p className="mt-1.5 text-[12px] text-muted-foreground">
               {tab === "ai"
                 ? "AI tools panel: Enhance, Voice, Background, Captions and Avatar."
-                : "This editing operation is not configured for stored media yet."}
+                : "Select a clip to adjust its settings above. Use Add media for image overlays, music and voice recordings."}
             </p>
             {tab === "ai" ? (
               <div className="mt-3 grid grid-cols-2 gap-2">

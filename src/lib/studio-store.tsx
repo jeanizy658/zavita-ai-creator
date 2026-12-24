@@ -5,6 +5,7 @@ import { createProject, getProject, listClips, type Asset } from "@/lib/data";
 import { supabase } from "@/integrations/supabase/client";
 import { signedUrl } from "@/lib/storage";
 import { reconcileHistory, type EditHistory, type EditClip } from "@/lib/editor-model";
+import { probeDuration, validateFile } from "@/lib/media";
 import type { Json } from "@/integrations/supabase/types";
 
 export type TrackId = "main" | "overlay" | "photo" | "text" | "ai" | "audio";
@@ -61,6 +62,7 @@ type StudioValue = {
   editHistory: EditHistory | null;
   saveEditHistory: (history: EditHistory) => Promise<void>;
   editSaving: boolean;
+  importTemporaryMedia: (files: File[]) => Promise<void>;
   addToTimeline: (items: Omit<TimelineMedia, "id">[]) => void;
   selectedMedia: string[];
   setSelectedMedia: (ids: string[]) => void;
@@ -132,6 +134,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [editHistory, setEditHistory] = useState<EditHistory | null>(null);
   const [editSaving, setEditSaving] = useState(false);
   const saveBusy = useRef(false);
+  const temporaryUrls = useRef<string[]>([]);
   const projectRecord = useRef<{id: string; updatedAt: string; settings: Json} | null>(null);
   const [timelineMedia, setTimelineMedia] = useState<TimelineMedia[]>([]);
   const [selectedMedia, setSelectedMedia] = useState<string[]>([]);
@@ -190,6 +193,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }, [user?.id, projectId, openProject]);
   useEffect(() => {
     request.current++; ensurePending.current = null;
+    temporaryUrls.current.forEach(url=>URL.revokeObjectURL(url)); temporaryUrls.current=[];
     setEditHistory(null); projectRecord.current=null; setEditSaving(false);
     setProjectId(null); setProjectName("New project"); setTimelineMedia([]); setSelectedMedia([]); setProjectError(null); setProjectLoading(false);
     if (!user) return;
@@ -199,6 +203,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
   const saveEditHistory = useCallback(async (history: EditHistory) => {
     const record = projectRecord.current;
+    if(!projectId && temporaryUrls.current.length) { setEditHistory(history); return; }
     if (!user || !record || record.id !== projectId) throw new Error("Sign in and open a saved project to edit.");
     if (saveBusy.current) throw new Error("Wait for the current edit to save.");
     saveBusy.current=true; setEditSaving(true);
@@ -213,6 +218,23 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       if(ticket===request.current) { projectRecord.current={id:data.id,updatedAt:data.updated_at,settings:data.settings}; setEditHistory(history); }
     } finally {saveBusy.current=false; if(ticket===request.current)setEditSaving(false);}
   },[user?.id, projectId]);
+  const importTemporaryMedia = useCallback(async(files:File[])=>{
+    if(projectId)throw new Error("Use Add media to upload files into this saved project.");
+    if(files.length>10)throw new Error("Import up to 10 local files at once.");
+    const ticket=request.current;
+    const incoming:TimelineMedia[]=[]; const clips:EditClip[]=[];
+    const previous=editHistory?.present.clips ?? [];
+    for(const file of files){const check=validateFile(file);if("error" in check)throw new Error(check.error);const duration=check.kind==="image"?5:await probeDuration(file,check.kind);if(duration<=0||duration>120)throw new Error("Local editing supports clips up to 120 seconds.");
+      const trackId=check.kind==="audio"?"audio":check.kind==="image"?"photo":"main";
+      const start=Math.max(0,...[...previous,...clips].filter(c=>c.trackId===trackId).map(c=>c.start+c.duration));
+      const id=crypto.randomUUID(),source=URL.createObjectURL(file);temporaryUrls.current.push(source);
+      incoming.push({id,assetId:id,trackId,label:file.name,duration,start,source,assetType:check.kind==="image"?"PHOTO":check.kind==="audio"?"AUDIO":"VIDEO"});
+      clips.push({id,assetId:id,trackId,label:file.name,duration,start,sourceOffset:0,sourceDuration:duration,speed:1,visible:true,locked:false,volume:1,fadeIn:0,fadeOut:0,transition:"none",grade:{brightness:1,contrast:1,saturation:1,exposure:0}});
+    }
+    if(ticket!==request.current) {incoming.forEach(m=>{if(m.source)URL.revokeObjectURL(m.source);});return;}
+    setTimelineMedia(prev=>[...prev,...incoming]);setEditHistory(reconcileHistory(editHistory,[...previous,...clips]));
+  },[projectId,editHistory]);
+  useEffect(()=>()=>temporaryUrls.current.forEach(url=>URL.revokeObjectURL(url)),[]);
   const editedMedia = useMemo<TimelineMedia[]>(()=> editHistory ? editHistory.present.clips.map(c=>{
     const media=timelineMedia.find(m=>m.assetId===c.assetId && c.assetId!==null);
     return {...media,id:c.id,assetId:c.assetId ?? undefined,trackId:c.trackId,label:c.label,duration:c.duration,start:c.start,visible:c.visible,locked:c.locked,volume:c.volume,sourceOffset:c.sourceOffset,speed:c.speed,edit:c};
@@ -263,7 +285,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const value = useMemo<StudioValue>(
     () => ({
       projectName, projectId, projectLoading, projectError, openProject, ensureProject, refreshProject,
-      timelineMedia: editedMedia, editHistory, saveEditHistory, editSaving,
+      timelineMedia: editedMedia, editHistory, saveEditHistory, editSaving, importTemporaryMedia,
       addToTimeline: (items) =>
         setTimelineMedia((prev) => [
           ...prev,
@@ -326,7 +348,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     }),
     [
       projectName, projectId, projectLoading, projectError, openProject, ensureProject, refreshProject,
-      timelineMedia, editedMedia, editHistory, saveEditHistory, editSaving,
+      timelineMedia, editedMedia, editHistory, saveEditHistory, editSaving, importTemporaryMedia,
       selectedMedia,
       enhanceMode,
       enhanceIntensity,

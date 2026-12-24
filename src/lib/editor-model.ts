@@ -7,11 +7,11 @@ export const clipSchema = z.object({ id: z.string().min(1), assetId: z.string().
 export type EditClip = z.infer<typeof clipSchema>;
 export const cueSchema = z.object({ id: z.string(), start: z.number().nonnegative(), end: z.number().positive(), text: z.string().min(1).max(2000) }).refine(c=>c.end>c.start, "Subtitle end must follow start.");
 export type Cue = z.infer<typeof cueSchema>;
-export const snapshotSchema = z.object({ clips: z.array(clipSchema).max(200), baseIds: z.array(z.string()).max(500), cues: z.array(cueSchema).max(1000), format: z.enum(["16:9", "9:16", "1:1"]), captionStyle: z.enum(["Minimal", "Modern", "Bold", "Social Media", "Cinematic"]), captionSize: z.number().min(12).max(80), captionColor: z.string().regex(/^#[a-fA-F0-9]{6}$/), captionPosition: z.enum(["top", "center", "bottom"]) });
+export const snapshotSchema = z.object({ clips: z.array(clipSchema).max(200), baseIds: z.array(z.string()).max(500), cues: z.array(cueSchema).max(1000), format: z.enum(["16:9", "9:16", "1:1"]), captionStyle: z.enum(["Minimal", "Modern", "Bold", "Social Media", "Cinematic"]), captionSize: z.number().min(12).max(80), captionColor: z.string().regex(/^#[a-fA-F0-9]{6}$/), frameX:z.number().min(0).max(1).default(0.5), frameY:z.number().min(0).max(1).default(0.5), captionPosition: z.enum(["top", "center", "bottom"]) });
 export type EditSnapshot = z.infer<typeof snapshotSchema>;
 export const historySchema = z.object({ version: z.literal(1), past: z.array(snapshotSchema).max(20), present: snapshotSchema, future: z.array(snapshotSchema).max(20) });
 export type EditHistory = z.infer<typeof historySchema>;
-export function initialSnapshot(clips: EditClip[]): EditSnapshot { return { clips, baseIds: clips.map(c=>c.id), cues: [], format: "16:9", captionStyle: "Modern", captionSize: 32, captionColor: "#ffffff", captionPosition: "bottom" }; }
+export function initialSnapshot(clips: EditClip[]): EditSnapshot { return { clips, baseIds: clips.map(c=>c.id), cues: [], format: "16:9", captionStyle: "Modern", captionSize: 32, captionColor: "#ffffff", captionPosition: "bottom", frameX:0.5, frameY:0.5 }; }
 export function reconcileHistory(history: unknown, clips: EditClip[]): EditHistory {
   const parsed = historySchema.safeParse(history);
   if (!parsed.success) return { version: 1, past: [], future: [], present: initialSnapshot(clips) };

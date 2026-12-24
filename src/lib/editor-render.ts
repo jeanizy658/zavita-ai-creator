@@ -53,6 +53,7 @@ export class TimelineRenderer {
     const buffer=decoded.get(m.source);if(buffer)nodes.push({c,buffer});}
   return {stream:this.audioDestination.stream,start:()=>{const base=this.audio!.currentTime+0.1;for(const {c,buffer} of nodes){const source=this.audio!.createBufferSource(),gain=this.audio!.createGain();source.buffer=buffer;source.playbackRate.value=c.speed;source.connect(gain);gain.connect(this.audioDestination!);const st=base+c.start,end=st+c.duration;gain.gain.setValueAtTime(c.fadeIn?0:c.volume,st);if(c.fadeIn)gain.gain.linearRampToValueAtTime(c.volume,st+Math.min(c.fadeIn,c.duration/2));if(c.fadeOut){gain.gain.setValueAtTime(c.volume,Math.max(st,end-Math.min(c.fadeOut,c.duration/2)));gain.gain.linearRampToValueAtTime(0,end);}source.start(st,c.sourceOffset,Math.min(c.duration*c.speed,Math.max(0,buffer.duration-c.sourceOffset)));this.sources.push(source);}}};
  }
+ pause(){for(const item of this.loaded.values())if(item.element instanceof HTMLVideoElement)item.element.pause();}
  dispose(){for(const item of this.loaded.values())if(item.element instanceof HTMLVideoElement){item.element.pause();item.element.removeAttribute("src");item.element.load();}this.loaded.clear();for(const source of this.sources){try{source.stop();}catch{}}this.sources=[];if(this.audio)void this.audio.close();this.audio=null;for(const url of this.blobs)URL.revokeObjectURL(url);this.blobs=[];}
 }
 export async function renderTimeline(s:EditSnapshot,media:RenderMedia[],settings:RenderSettings,onProgress:(value:number)=>void,signal:AbortSignal):Promise<Blob>{
